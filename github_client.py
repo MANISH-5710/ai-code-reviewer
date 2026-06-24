@@ -21,6 +21,15 @@ def verify_signature(payload: bytes, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
+def get_authenticated_user() -> str:
+    """Return the login of the account that owns the token (i.e., the bot's owner)."""
+    url = f"{BASE}/user"
+    with httpx.Client() as client:
+        resp = client.get(url, headers=HEADERS)
+        resp.raise_for_status()
+        return resp.json()["login"]
+
+
 def get_pr(owner: str, repo: str, pr_number: int) -> dict:
     url = f"{BASE}/repos/{owner}/{repo}/pulls/{pr_number}"
     with httpx.Client() as client:

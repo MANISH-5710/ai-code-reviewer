@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from config import settings
 from github_client import (
+    get_authenticated_user,
     get_pr,
     get_pr_diff,
     post_issue_comment,
@@ -37,6 +38,32 @@ PR_URL_RE = re.compile(r"github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)")
 # under your own account).
 BOT_TRIGGER = "@reviewbot"
 BOT_MARKER = "<!-- reviewbot:answer -->"
+
+_OWNER_CACHE: str | None = None
+
+
+def allowed_logins() -> set[str] | None:
+    """Logins permitted to trigger the bot, or None meaning 'everyone'.
+
+    If ALLOWED_USERS is set, use that list. Otherwise lock to the token owner
+    (fail closed) — a bot acting with your credentials should only obey you.
+    """
+    configured = {u.strip().lower() for u in settings.allowed_users.split(",") if u.strip()}
+    if configured:
+        return configured
+    global _OWNER_CACHE
+    if _OWNER_CACHE is None:
+        try:
+            _OWNER_CACHE = get_authenticated_user().lower()
+        except Exception:
+            log.warning("Couldn't resolve token owner; leaving the allow-list open this request")
+            return None
+    return {_OWNER_CACHE}
+
+
+def is_allowed(login: str) -> bool:
+    allowed = allowed_logins()
+    return allowed is None or login.lower() in allowed
 
 
 class ReviewRequest(BaseModel):
@@ -155,7 +182,7 @@ def process_pr(
 
 
 def _comment_fields(event: str, data: dict):
-    """Pull (owner, repo, pr_number, body, comment_id) from a comment event.
+    """Pull (owner, repo, pr_number, body, comment_id, author) from a comment event.
 
     Returns None if it isn't a freshly created comment on a pull request.
     comment_id is None for conversation comments, or the id for inline ones.
@@ -165,14 +192,16 @@ def _comment_fields(event: str, data: dict):
     repo = data["repository"]
     owner = repo["owner"]["login"]
     repo_name = repo["name"]
-    body = data["comment"].get("body", "")
+    comment = data["comment"]
+    body = comment.get("body", "")
+    author = comment.get("user", {}).get("login", "")
     if event == "issue_comment":
         issue = data["issue"]
         if "pull_request" not in issue:
             return None  # a plain issue, not a PR
-        return owner, repo_name, issue["number"], body, None
+        return owner, repo_name, issue["number"], body, None, author
     # pull_request_review_comment — an inline comment on a line of the diff
-    return owner, repo_name, data["pull_request"]["number"], body, data["comment"]["id"]
+    return owner, repo_name, data["pull_request"]["number"], body, comment["id"], author
 
 
 def answer_pr_question(owner: str, repo_name: str, pr_number: int, question: str, comment_id) -> None:
@@ -227,6 +256,10 @@ async def webhook(
             return {"status": "ignored", "action": action}
 
         pr = data["pull_request"]
+        author = pr.get("user", {}).get("login", "")
+        if not is_allowed(author):
+            log.info("Ignoring PR #%s opened by %s (not on allow-list)", pr.get("number"), author)
+            return {"status": "ignored", "reason": "user not allowed"}
         repo = data["repository"]
         owner = repo["owner"]["login"]
         repo_name = repo["name"]
@@ -246,11 +279,14 @@ async def webhook(
         fields = _comment_fields(x_github_event, data)
         if not fields:
             return {"status": "ignored"}
-        owner, repo_name, pr_number, body, comment_id = fields
+        owner, repo_name, pr_number, body, comment_id, author = fields
         # Only respond when summoned (case-insensitive), and never to our own
         # answers (loop guard).
         if BOT_TRIGGER not in body.lower() or BOT_MARKER in body:
             return {"status": "ignored", "reason": "no question for the bot"}
+        if not is_allowed(author):
+            log.info("Ignoring @mention from %s on PR #%s (not on allow-list)", author, pr_number)
+            return {"status": "ignored", "reason": "user not allowed"}
         log.info("Queued answer for @mention on PR #%s in %s/%s", pr_number, owner, repo_name)
         background_tasks.add_task(answer_pr_question, owner, repo_name, pr_number, body, comment_id)
         return {"status": "accepted", "pr": pr_number}
