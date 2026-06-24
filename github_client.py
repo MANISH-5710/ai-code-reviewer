@@ -30,14 +30,6 @@ def get_authenticated_user() -> str:
         return resp.json()["login"]
 
 
-def get_pr(owner: str, repo: str, pr_number: int) -> dict:
-    url = f"{BASE}/repos/{owner}/{repo}/pulls/{pr_number}"
-    with httpx.Client() as client:
-        resp = client.get(url, headers=HEADERS)
-        resp.raise_for_status()
-        return resp.json()
-
-
 def get_pr_diff(owner: str, repo: str, pr_number: int) -> str:
     url = f"{BASE}/repos/{owner}/{repo}/pulls/{pr_number}"
     with httpx.Client() as client:

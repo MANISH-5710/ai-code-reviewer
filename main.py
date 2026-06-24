@@ -1,16 +1,12 @@
 import logging
 import re
-from pathlib import Path
 
 import uvicorn
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel
 
 from config import settings
 from github_client import (
     get_authenticated_user,
-    get_pr,
     get_pr_diff,
     post_issue_comment,
     post_review,
@@ -29,9 +25,6 @@ app = FastAPI(title="AI Code Review Assistant")
 def health():
     return {"status": "ok"}
 
-
-STATIC_DIR = Path(__file__).parent / "static"
-PR_URL_RE = re.compile(r"github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)")
 
 # Mention this to summon the bot; the marker is hidden in the bot's own replies
 # so it never answers itself (loop guard that works even when the bot posts
@@ -64,80 +57,6 @@ def allowed_logins() -> set[str] | None:
 def is_allowed(login: str) -> bool:
     allowed = allowed_logins()
     return allowed is None or login.lower() in allowed
-
-
-class ReviewRequest(BaseModel):
-    diff: str
-    title: str = "Untitled PR"
-    description: str = ""
-
-
-class PRRequest(BaseModel):
-    url: str
-
-
-def _severity_counts(review: dict) -> dict:
-    counts = {"critical": 0, "major": 0, "minor": 0}
-    for c in review.get("inline_comments", []):
-        sev = c.get("severity", "minor")
-        if sev in counts:
-            counts[sev] += 1
-    return counts
-
-
-def _run_review(diff: str, title: str, description: str) -> dict:
-    """Shared review path for the web UI endpoints. Sync so FastAPI runs it in a
-    threadpool, keeping the blocking OpenAI call off the event loop."""
-    if not diff.strip():
-        raise HTTPException(status_code=400, detail="Diff is empty.")
-
-    # Truncate very large diffs to avoid token limits
-    if len(diff) > 50_000:
-        diff = diff[:50_000] + "\n... [diff truncated]"
-
-    try:
-        review = review_diff(diff, title, description)
-    except Exception as e:
-        log.exception("Review failed")
-        raise HTTPException(status_code=502, detail=f"AI review failed: {e}")
-
-    return {
-        "summary": review.get("summary", ""),
-        "counts": _severity_counts(review),
-        "inline_comments": review.get("inline_comments", []),
-    }
-
-
-@app.get("/", response_class=HTMLResponse)
-def index():
-    return (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-
-
-@app.post("/api/review")
-def api_review(req: ReviewRequest):
-    return _run_review(req.diff, req.title, req.description)
-
-
-@app.post("/api/review-pr")
-def api_review_pr(req: PRRequest):
-    match = PR_URL_RE.search(req.url)
-    if not match:
-        raise HTTPException(
-            status_code=400,
-            detail="Enter a valid GitHub PR URL, e.g. https://github.com/owner/repo/pull/123",
-        )
-
-    owner, repo_name, number = match.group(1), match.group(2), int(match.group(3))
-    try:
-        pr = get_pr(owner, repo_name, number)
-        diff = get_pr_diff(owner, repo_name, number)
-    except Exception as e:
-        log.exception("Failed to fetch PR")
-        raise HTTPException(status_code=502, detail=f"Could not fetch PR from GitHub: {e}")
-
-    result = _run_review(diff, pr.get("title") or f"PR #{number}", pr.get("body") or "")
-    result["pr"] = {"title": pr.get("title", ""), "number": number, "repo": f"{owner}/{repo_name}"}
-    return result
 
 
 def process_pr(
