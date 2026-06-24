@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Code Review Assistant</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --card: #ffffff;
+    --border: #e4e7ec;
+    --text: #1a1d23;
+    --muted: #667085;
+    --accent: #6366f1;
+    --accent-hover: #4f46e5;
+    --critical: #ef4444;
+    --major: #f59e0b;
+    --minor: #3b82f6;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+  }
+  header {
+    background: linear-gradient(135deg, #4f46e5, #7c3aed);
+    color: #fff;
+    padding: 28px 20px;
+    text-align: center;
+  }
+  header h1 { margin: 0; font-size: 22px; font-weight: 650; }
+  header p { margin: 6px 0 0; opacity: 0.85; font-size: 14px; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 20px 60px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 20px;
+    box-shadow: 0 1px 2px rgba(16,24,40,0.04);
+  }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+  .tab {
+    flex: 1; padding: 10px; border: 1px solid var(--border); background: #fff;
+    border-radius: 8px; cursor: pointer; font-size: 14px; font-weight: 550; color: var(--muted);
+    transition: all .15s;
+  }
+  .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+  label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; color: var(--text); }
+  input[type=text], textarea {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+    font-size: 14px; font-family: inherit; background: #fff; color: var(--text);
+  }
+  textarea.code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 12.5px; white-space: pre; }
+  input:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99,102,241,0.12); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+  code { background: #f2f4f7; padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+  button.primary {
+    margin-top: 18px; width: 100%; padding: 12px; background: var(--accent); color: #fff;
+    border: none; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; transition: background .15s;
+  }
+  button.primary:hover { background: var(--accent-hover); }
+  button.primary:disabled { opacity: 0.6; cursor: not-allowed; }
+  .hidden { display: none; }
+  #error {
+    margin-top: 18px; padding: 12px 14px; border-radius: 8px; background: #fef3f2;
+    border: 1px solid #fecdca; color: #b42318; font-size: 14px;
+  }
+  #results { margin-top: 24px; }
+  .summary { font-size: 15px; color: var(--text); margin-bottom: 16px; }
+  .pr-head { font-size: 13px; color: var(--muted); margin-bottom: 12px; }
+  .counts { display: flex; gap: 10px; margin-bottom: 22px; flex-wrap: wrap; }
+  .count {
+    display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; border: 1px solid var(--border); background: #fff;
+  }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+  .dot.critical { background: var(--critical); }
+  .dot.major { background: var(--major); }
+  .dot.minor { background: var(--minor); }
+  .comment {
+    background: #fff; border: 1px solid var(--border); border-left: 3px solid var(--minor);
+    border-radius: 8px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  .comment.critical { border-left-color: var(--critical); }
+  .comment.major { border-left-color: var(--major); }
+  .comment.minor { border-left-color: var(--minor); }
+  .comment .meta { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }
+  .pill { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; padding: 2px 8px; border-radius: 6px; background: #f2f4f7; color: var(--muted); }
+  .loc { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12.5px; color: var(--muted); }
+  .comment .body { font-size: 14px; }
+  .empty { color: var(--muted); font-size: 14px; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 10px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>AI Code Review Assistant</h1>
+    <p>Paste a diff or a GitHub PR link and get an instant AI review</p>
+  </header>
+  <main>
+    <div class="card">
+      <div class="tabs">
+        <button class="tab active" id="tab-paste" type="button">Paste a diff</button>
+        <button class="tab" id="tab-pr" type="button">GitHub PR URL</button>
+      </div>
+
+      <div id="paste-form">
+        <label for="title">PR title</label>
+        <input type="text" id="title" value="Add user authentication module" />
+        <label for="description">Description</label>
+        <input type="text" id="description" value="Adds login, password hashing, and user lookup for the auth system." />
+        <label for="diff">Diff</label>
+        <textarea id="diff" class="code" rows="14">diff --git a/auth.py b/auth.py
+index 0000000..1111111 100644
+--- a/auth.py
++++ b/auth.py
+@@ -1,10 +1,30 @@
++import sqlite3
++import hashlib
++
++SECRET_KEY = "hardcoded_secret_abc123"
++DB_PASSWORD = "admin1234"
++
++def login(username, password):
++    conn = sqlite3.connect("users.db")
++    cursor = conn.cursor()
++    query = "SELECT * FROM users WHERE username='" + username + "' AND password='" + password + "'"
++    cursor.execute(query)
++    user = cursor.fetchone()
++    return user
++
++def get_user_data(user_id):
++    conn = sqlite3.connect("users.db")
++    cursor = conn.cursor()
++    cursor.execute("SELECT * FROM users WHERE id=" + str(user_id))
++    return cursor.fetchall()
++
++def hash_password(password):
++    return hashlib.md5(password.encode()).hexdigest()
++
++def reset_password(email):
++    new_password = "temp1234"
++    print(f"New password for {email}: {new_password}")
++    return new_password</textarea>
+        <div class="hint">Tip: paste the output of <code>git diff</code> or a PR's unified diff.</div>
+      </div>
+
+      <div id="pr-form" class="hidden">
+        <label for="pr-url">GitHub PR URL</label>
+        <input type="text" id="pr-url" placeholder="https://github.com/owner/repo/pull/123" />
+        <div class="hint">Fetches the diff using the GitHub token in your <code>.env</code> — works for any repo that token can read.</div>
+      </div>
+
+      <button class="primary" id="review-btn" type="button">Review code</button>
+      <div id="error" class="hidden"></div>
+    </div>
+
+    <div id="results" class="hidden"></div>
+  </main>
+  <footer>Runs locally · Reviews via OpenAI</footer>
+
+<script>
+  const tabPaste = document.getElementById('tab-paste');
+  const tabPr = document.getElementById('tab-pr');
+  const pasteForm = document.getElementById('paste-form');
+  const prForm = document.getElementById('pr-form');
+  const btn = document.getElementById('review-btn');
+  const errorEl = document.getElementById('error');
+  const resultsEl = document.getElementById('results');
+  let mode = 'paste';
+
+  function setMode(m) {
+    mode = m;
+    const isPaste = m === 'paste';
+    tabPaste.classList.toggle('active', isPaste);
+    tabPr.classList.toggle('active', !isPaste);
+    pasteForm.classList.toggle('hidden', !isPaste);
+    prForm.classList.toggle('hidden', isPaste);
+  }
+  tabPaste.onclick = () => setMode('paste');
+  tabPr.onclick = () => setMode('pr');
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function showError(msg) {
+    errorEl.textContent = msg;
+    errorEl.classList.remove('hidden');
+  }
+
+  function renderResults(data) {
+    const c = data.counts || { critical: 0, major: 0, minor: 0 };
+    const comments = data.inline_comments || [];
+    let html = '';
+    if (data.pr) {
+      html += `<div class="pr-head">${escapeHtml(data.pr.repo)} · PR #${escapeHtml(data.pr.number)} — ${escapeHtml(data.pr.title)}</div>`;
+    }
+    html += '<div class="card">';
+    html += `<div class="summary">${escapeHtml(data.summary || 'No summary returned.')}</div>`;
+    html += `<div class="counts">
+      <span class="count"><span class="dot critical"></span>${c.critical} Critical</span>
+      <span class="count"><span class="dot major"></span>${c.major} Major</span>
+      <span class="count"><span class="dot minor"></span>${c.minor} Minor</span>
+    </div>`;
+    if (!comments.length) {
+      html += '<div class="empty">No inline comments.</div>';
+    } else {
+      for (const cm of comments) {
+        const sev = (cm.severity || 'minor').toLowerCase();
+        html += `<div class="comment ${escapeHtml(sev)}">
+          <div class="meta">
+            <span class="dot ${escapeHtml(sev)}"></span>
+            <span class="pill">${escapeHtml(cm.category || '')}</span>
+            <span class="loc">${escapeHtml(cm.path || '')}:${escapeHtml(cm.line)}</span>
+          </div>
+          <div class="body">${escapeHtml(cm.comment || '')}</div>
+        </div>`;
+      }
+    }
+    html += '</div>';
+    resultsEl.innerHTML = html;
+    resultsEl.classList.remove('hidden');
+  }
+
+  async function review() {
+    errorEl.classList.add('hidden');
+    resultsEl.classList.add('hidden');
+    let endpoint, body;
+    if (mode === 'paste') {
+      const diff = document.getElementById('diff').value;
+      if (!diff.trim()) { showError('Please paste a diff first.'); return; }
+      endpoint = '/api/review';
+      body = {
+        diff: diff,
+        title: document.getElementById('title').value || 'Untitled PR',
+        description: document.getElementById('description').value || ''
+      };
+    } else {
+      const url = document.getElementById('pr-url').value.trim();
+      if (!url) { showError('Please enter a GitHub PR URL.'); return; }
+      endpoint = '/api/review-pr';
+      body = { url: url };
+    }
+    btn.disabled = true;
+    btn.textContent = 'Reviewing…';
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showError(data.detail || ('Request failed (' + res.status + ')'));
+      } else {
+        renderResults(data);
+      }
+    } catch (e) {
+      showError('Network error: ' + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Review code';
+    }
+  }
+  btn.onclick = review;
+</script>
+</body>
+</html>

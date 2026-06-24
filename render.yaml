@@ -1,0 +1,17 @@
+# Render Blueprint — lets you deploy this service in a few clicks.
+# In Render: New + → Blueprint → connect this repo → it reads this file,
+# then you'll be prompted to paste the three secrets below.
+services:
+  - type: web
+    name: ai-code-reviewer
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
