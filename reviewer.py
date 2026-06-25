@@ -19,7 +19,9 @@ Return ONLY valid JSON in this exact shape:
       "line": <line number in the diff>,
       "category": "security|architecture|suggestion",
       "severity": "critical|major|minor",
-      "comment": "specific actionable feedback"
+      "comment": "specific actionable feedback",
+      "owasp": "OWASP Top 10 (2021) category for security findings, e.g. 'A03:2021 Injection'; empty string otherwise",
+      "cwe": "the CWE id for security findings, e.g. 'CWE-89'; empty string otherwise"
     }
   ]
 }
@@ -28,6 +30,7 @@ Rules:
 - Only comment on lines that actually appear in the diff (additions or context lines)
 - Be specific and actionable, not generic
 - critical = must fix before merge, major = should fix, minor = nice to have
+- For every security finding, ALWAYS set the correct "owasp" (2021 list) and "cwe". Leave both "" for non-security findings.
 - Maximum 15 inline comments — prioritize by severity"""
 
 
@@ -84,28 +87,68 @@ def build_github_comments(inline_comments: list[dict]) -> list[dict]:
             continue
         sev = label.get(c.get("severity"), "")
         cat = category_tag.get(c.get("category"), "")
+        header = f"{sev} {cat}".strip()
+        # Append OWASP/CWE tags for security findings (the model leaves them "" otherwise)
+        tags = " · ".join(t for t in (c.get("cwe", ""), c.get("owasp", "")) if t)
+        if tags:
+            header += f"\n`{tags}`"
         comments.append(
             {
                 "path": path,
                 "line": line,
-                "body": f"{sev} {cat}\n\n{c.get('comment', '')}",
+                "body": f"{header}\n\n{c.get('comment', '')}",
                 "side": "RIGHT",
             }
         )
     return comments
 
 
+def security_score(inline_comments: list[dict]) -> tuple[int, str]:
+    """Score 0-100 from the security findings (lower = riskier), with a risk label."""
+    weights = {"critical": 25, "major": 10, "minor": 3}
+    penalty = sum(
+        weights.get(c.get("severity"), 0)
+        for c in inline_comments
+        if c.get("category") == "security"
+    )
+    score = max(0, 100 - penalty)
+    if score >= 90:
+        risk = "🟢 Low risk"
+    elif score >= 70:
+        risk = "🟡 Moderate risk"
+    elif score >= 50:
+        risk = "🟠 Elevated risk"
+    elif score >= 25:
+        risk = "🔴 High risk"
+    else:
+        risk = "🔴 Critical risk"
+    return score, risk
+
+
 def build_summary(review: dict) -> str:
+    inline = review.get("inline_comments", [])
     counts = {"critical": 0, "major": 0, "minor": 0}
-    for c in review.get("inline_comments", []):
+    owasp_counts: dict[str, int] = {}
+    for c in inline:
         sev = c.get("severity", "minor")
         if sev in counts:
             counts[sev] += 1
+        if c.get("category") == "security" and c.get("owasp"):
+            owasp_counts[c["owasp"]] = owasp_counts.get(c["owasp"], 0) + 1
+
+    score, risk = security_score(inline)
 
     lines = [
         "## AI Code Review",
         "",
         review.get("summary", ""),
+        "",
+        f"**🛡️ Security score: {score}/100 — {risk}**",
+    ]
+    if owasp_counts:
+        breakdown = ", ".join(f"{n}× {name}" for name, n in sorted(owasp_counts.items()))
+        lines.append(f"OWASP findings: {breakdown}")
+    lines += [
         "",
         "| Severity | Count |",
         "|----------|-------|",
