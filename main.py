@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 
 import uvicorn
@@ -7,13 +8,16 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 from config import settings
 from github_client import (
     get_authenticated_user,
+    get_file_content,
     get_pr_diff,
+    get_pr_files,
     post_issue_comment,
     post_review,
     reply_to_review_comment,
     verify_signature,
 )
 from reviewer import answer_question, build_github_comments, build_summary, review_diff
+from scanners import run_bandit, scan_dependencies
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -88,8 +92,31 @@ def process_pr(
         log.exception("AI review failed for PR #%s", pr_number)
         return
 
+    # Deterministic scanners (verified findings). Guarded so a scanner failure
+    # never blocks the AI review from posting.
+    bandit_findings: list[dict] = []
+    dep_findings: list[dict] = []
+    try:
+        py_files: dict[str, str] = {}
+        req_text = ""
+        for f in get_pr_files(owner, repo_name, pr_number):
+            if f.get("status") == "removed":
+                continue
+            name = f.get("filename", "")
+            if name.endswith(".py"):
+                content = get_file_content(owner, repo_name, name, commit_sha)
+                if content:
+                    py_files[name] = content
+            elif os.path.basename(name) == "requirements.txt":
+                req_text += get_file_content(owner, repo_name, name, commit_sha) + "\n"
+        bandit_findings = run_bandit(py_files)
+        if req_text.strip():
+            dep_findings = scan_dependencies(req_text)
+    except Exception:
+        log.exception("Scanner step failed for PR #%s", pr_number)
+
     inline = build_github_comments(review.get("inline_comments", []))
-    summary = build_summary(review)
+    summary = build_summary(review, bandit_findings, dep_findings)
 
     try:
         post_review(owner, repo_name, pr_number, summary, inline, commit_sha)
@@ -97,7 +124,10 @@ def process_pr(
         log.exception("Failed to post review to PR #%s", pr_number)
         return
 
-    log.info("Posted review to PR #%s: %s inline comments", pr_number, len(inline))
+    log.info(
+        "Posted review to PR #%s: %s inline, %s Bandit, %s dep findings",
+        pr_number, len(inline), len(bandit_findings), len(dep_findings),
+    )
 
 
 def _comment_fields(event: str, data: dict):

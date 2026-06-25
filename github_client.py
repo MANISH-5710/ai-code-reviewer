@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import logging
@@ -36,6 +37,27 @@ def get_pr_diff(owner: str, repo: str, pr_number: int) -> str:
         resp = client.get(url, headers={**HEADERS, "Accept": "application/vnd.github.v3.diff"})
         resp.raise_for_status()
         return resp.text
+
+
+def get_pr_files(owner: str, repo: str, pr_number: int) -> list[dict]:
+    """List the files changed in a PR (filename, status, etc.)."""
+    url = f"{BASE}/repos/{owner}/{repo}/pulls/{pr_number}/files"
+    with httpx.Client() as client:
+        resp = client.get(url, headers=HEADERS, params={"per_page": 100})
+        resp.raise_for_status()
+        return resp.json()
+
+
+def get_file_content(owner: str, repo: str, path: str, ref: str) -> str:
+    """Fetch a file's text content at a given ref (commit SHA or branch)."""
+    url = f"{BASE}/repos/{owner}/{repo}/contents/{path}"
+    with httpx.Client() as client:
+        resp = client.get(url, headers=HEADERS, params={"ref": ref})
+        resp.raise_for_status()
+        data = resp.json()
+    if isinstance(data, dict) and data.get("encoding") == "base64" and data.get("content"):
+        return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+    return ""
 
 
 def post_review(owner: str, repo: str, pr_number: int, body: str, comments: list[dict], commit_sha: str) -> None:
